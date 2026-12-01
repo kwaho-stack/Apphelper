@@ -144,13 +144,21 @@
     <div class="tabs" role="tablist">
       <button type="button" role="tab" data-tab="messenger">메신저 상태</button>
       <button type="button" role="tab" data-tab="macro">매크로</button>
-      <button type="button" role="tab" data-tab="power">PC 전원</button>
       <button type="button" role="tab" data-tab="screen">PC 화면</button>
       <button type="button" role="tab" data-tab="login">자동 로그인</button>
+      <button type="button" role="tab" data-tab="power">PC 전원</button>
     </div>
 
     <!-- 메신저 상태 (기존 mess) -->
     <section data-panel="messenger">
+      <!-- 메신저 감시 켜기/끄기 (PC 앱 설정에서 '결과 페이지에서 메신저 감시 켜기/끄기 허용'을 켜야 함) -->
+      <div class="card pad" style="margin-top:10px">
+        <div class="row" style="justify-content:space-between">
+          <div class="pc off" id="msState"><span class="dot"></span><span>감시 상태 확인 중…</span></div>
+          <button class="btn" type="button" id="msBtn" disabled>-</button>
+        </div>
+        <p class="status" id="msMsg"></p>
+      </div>
       <div class="card empty" id="msgOff" hidden>메신저 상태 감시가 설정되지 않았습니다. PC 앱의 '메신저 상태' 탭에서 좌표를 정하고 켜세요.</div>
       <div id="msgOn" hidden>
         <div class="card pad" style="margin-top:10px">
@@ -240,6 +248,10 @@
           <button class="btn primary grow" type="button" id="lgBtn" disabled>전체 자동 로그인</button>
         </div>
         <p class="status" id="lgMsg" style="margin-top:8px"></p>
+      </div>
+      <div class="card" style="margin-top:10px">
+        <div style="font-weight:600;padding:10px 16px 6px">항목별 로그인</div>
+        <ul class="lg-list" id="lgTargets"><li class="empty">PC 연결을 기다리는 중…</li></ul>
       </div>
       <div class="card" style="margin-top:10px">
         <div style="font-weight:600;padding:10px 16px 6px" id="lgTitle">진행 상황</div>
@@ -715,7 +727,9 @@
         renderLogin();
         renderCover();
         renderCloseAll();
-        var busy = pendingPower || pendingMacro.length || pendingLogin || pendingCover || pendingCloseAll || loginRunning();
+        renderMsgCtl();
+        var busy = pendingPower || pendingMacro.length || pendingLogin || pendingCover || pendingCloseAll || pendingMsg
+      || loginRunning();
         powerTimer = setTimeout(pollPower, busy ? 3000 : 10000);  // 명령을 보낸 뒤·진행 중에는 자주 확인
       });
   }
@@ -841,6 +855,7 @@
         ? "PC 앱 설정에서 '결과 페이지에서 전체 자동 로그인 실행 허용'을 켜야 합니다"
         : "PC 응답 없음 (꺼져 있거나 허용이 꺼짐)";
     $("lgBtn").disabled = !online || !!pendingLogin || loginRunning();
+    renderLoginTargets(online);
     if (pendingLogin) $("lgMsg").textContent = "전송됨 — PC 가 시작하기를 기다리는 중 (보통 10초 안)";
     else if (lg && lg.error) $("lgMsg").textContent = lg.error;
     else if (lg && lg.done) $("lgMsg").textContent = "모두 끝났습니다.";
@@ -861,14 +876,42 @@
     });
   }
 
-  $("lgBtn").onclick = function () {
-    if (!confirm("PC 에서 체크된 항목을 차례로 자동 로그인할까요? (그동안 PC 의 마우스·키보드가 움직입니다)")) return;
-    var id = randomId();
+  var lgTargetsKey = null;
+  function renderLoginTargets(online) {
+    var box = $("lgTargets"), list = (pcStatus && pcStatus.login_targets) || [];
+    var key = JSON.stringify(list) + online + !!pendingLogin + loginRunning();
+    if (key === lgTargetsKey) return;
+    lgTargetsKey = key;
+    box.textContent = "";
+    if (!online || !list.length) {
+      box.appendChild(el("li", "empty", online ? "PC 에 자동 로그인 항목이 없습니다" : "PC 연결을 기다리는 중…"));
+      return;
+    }
+    list.forEach(function (t) {
+      var li = el("li");
+      var name = el("span", "", (t.i + 1) + ". " + t.name);
+      if (!t.enabled) name.appendChild(el("span", "lg-msg", "전체 자동 로그인에서는 빠짐"));
+      li.appendChild(name);
+      var b = el("button", "btn", "로그인");
+      b.type = "button";
+      b.disabled = !!pendingLogin || loginRunning();
+      b.onclick = function () { startLogin([{ i: t.i, name: t.name }], "'" + t.name + "' 을(를) 로그인할까요?"); };
+      li.appendChild(b);
+      box.appendChild(li);
+    });
+  }
+
+  function startLogin(items, question) {
+    if (!confirm(question + " (그동안 PC 의 마우스·키보드가 움직입니다)")) return;
+    var id = randomId(), req = { id: id, at: Date.now() };
+    if (items) req.items = items;
     $("lgMsg").textContent = "전송 중…";
-    sendRequest("login", { id: id, at: Date.now() })
+    sendRequest("login", req)
       .then(function () { pendingLogin = id; renderLogin(); pollPower(); })
       .catch(function (e) { $("lgMsg").textContent = explain(e); });
-  };
+  }
+
+  $("lgBtn").onclick = function () { startLogin(null, "PC 에서 체크된 항목을 차례로 자동 로그인할까요?"); };
 
   // ------------------------------------------------------------------ 화면 가리기
   var pendingCover = null;
@@ -904,6 +947,37 @@
     sendRequest("cover", { id: id, at: Date.now() })
       .then(function () { pendingCover = id; renderCover(); pollPower(); })
       .catch(function (e) { $("cvMsg").textContent = explain(e); $("cvMsg").className = "status err"; });
+  };
+
+  // ------------------------------------------------------------------ 메신저 감시 켜기/끄기
+  var pendingMsg = null;
+
+  function renderMsgCtl() {
+    var online = pcOnline("remote_messenger") && pcStatus.remote_messenger === true && !!pcStatus.messenger;
+    var ms = online ? pcStatus.messenger : null;
+    if (pendingMsg && ms && ms.request === pendingMsg.id && ms.on === pendingMsg.on) {
+      $("msMsg").textContent = "PC 에 반영됐습니다." + (ms.on && !ms.ready ? " (단, PC 에서 주 대상 좌표를 정해야 감시합니다)" : "");
+      pendingMsg = null;
+    }
+    var st = $("msState");
+    st.className = "pc " + (ms && ms.on ? "on" : "off");
+    st.lastChild.textContent = !online
+      ? (pcStatus && pcStatus.remote_messenger === false
+          ? "PC 앱 설정에서 '결과 페이지에서 메신저 감시 켜기/끄기 허용'을 켜야 합니다" : "PC 응답 없음")
+      : "메신저 감시 " + (ms.on ? "켜짐" : "꺼짐");
+    var b = $("msBtn");
+    b.disabled = !online || !!pendingMsg;
+    b.textContent = ms && ms.on ? "감시 끄기" : "감시 켜기";
+    b.className = "btn " + (ms && ms.on ? "danger" : "primary");
+    if (pendingMsg) $("msMsg").textContent = "전송됨 — PC 반영을 기다리는 중 (보통 10초 안)";
+  }
+
+  $("msBtn").onclick = function () {
+    var on = !pcStatus.messenger.on, id = randomId();
+    $("msMsg").textContent = "전송 중…";
+    sendRequest("messenger", { id: id, at: Date.now(), on: on })
+      .then(function () { pendingMsg = { id: id, on: on }; renderMsgCtl(); pollPower(); })
+      .catch(function (e) { $("msMsg").textContent = explain(e); });
   };
 
   // ------------------------------------------------------------------ 모든 창 종료

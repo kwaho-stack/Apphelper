@@ -55,18 +55,18 @@ class Service:
         messenger_log_dir: Path | None = None,
         remote_state_path: Path | None = None,
         clock: Callable[[], float] = time.time,
-        window_grabber: Callable | None = None,
         net_probe: Callable[[], bool] | None = None,
         notifier: Callable[[str, str, str], None] | None = None,
     ):
         self.data = data.clone()
         self.clock = clock
-        # 메신저 '가려져도 읽기': WindowRef → (그림, 창 위치) 또는 실패 이유 문자열 (wincapture.grab_messenger)
-        self.window_grabber = window_grabber
         # 휴대폰 알림 (텔레그램): notifier(토큰, 채팅 ID, 글). 주 대상이 온라인·자리비움 → 오프라인일 때
         self.notifier = notifier
         self._main_last_real: str | None = None  # 주 대상의 마지막 실제 상태 (ON/AWAY/OFF, 확인불가 제외)
         self._messenger_quiet = False
+        # 매일 정한 시각(기본 오전 6시)에 메신저 감시를 끈다 → 앱이 설정을 바꿔 저장 (on_messenger_set(False))
+        self.on_messenger_set: Callable[[bool], None] | None = None
+        self._auto_off_checked: datetime | None = None
         self.last_notify: str = ""               # 마지막 알림 결과 (편집 화면 표시용)
         # 메신저 상태 감시 (설정에서 켜고 좌표가 있을 때만 돈다)
         self.messenger_log = MessengerLog(messenger_log_dir) if messenger_log_dir else None
@@ -85,7 +85,7 @@ class Service:
         self._macro_rev = 0  # 매크로 상태(켜짐·프로필·시간대)가 바뀔 때마다 +1 → PC 상태를 바로 다시 올린다
         # 페이지의 '전체 자동 로그인' 요청과 진행 상황
         self._last_login_id = state.get("last_login_id")
-        self.on_login_request: Callable[[str], None] | None = None
+        self.on_login_request: Callable[[str, list | None], None] | None = None
         self.login_state: dict | None = None  # {"id", "by", "started", "done", "items": [{name, state, msg}]}
         self._kick = threading.Event()        # 진행 상황이 바뀌면 원격 루프를 바로 깨워 상태를 올린다
         # 페이지의 '화면 가리기' 요청과 가리기 상태
@@ -96,6 +96,7 @@ class Service:
         self._last_closeall_id = state.get("last_closeall_id")
         self.on_closeall_request: Callable[[str], None] | None = None
         self.closeall_state: dict | None = None
+        self._last_messenger_id = state.get("last_messenger_id")
         # 네트워크 끊김 감지 → '네트워크가 끊기면 자동 로그인' 항목(예: Genian) 실행
         self.net_probe = net_probe or default_net_probe
         self.on_net_relogin: Callable[[], None] | None = None
@@ -310,9 +311,8 @@ class Service:
             self.request_publish()
         if quiet:
             return False
-        source = self.messenger_source(monitor.config)
         with self._monitor_lock:
-            changed, main_changed = monitor.step(source, self.now())
+            changed, main_changed = monitor.step(self.backend, self.now())
         if main_changed:
             self._main_changed(monitor)
         if changed:
@@ -366,18 +366,28 @@ class Service:
         threading.Thread(target=go, daemon=True, name="apphelper-notify").start()
         return ""
 
-    def messenger_source(self, cfg):
-        """메신저 색을 읽을 곳: 평소엔 화면, '가려져도 읽기'면 메신저 창을 직접 찍은 그림."""
-        if not cfg.capture_window:
-            return self.backend
-        from .core.messenger import WindowFrame
-        got = self.window_grabber(cfg.window) if self.window_grabber else "창 캡처를 쓸 수 없습니다"
-        image = got[0] if isinstance(got, tuple) else None  # 못 찍으면 모두 '확인불가'
-        return WindowFrame(image, (cfg.window.x, cfg.window.y))
+    def check_auto_off(self) -> bool:
+        """지난 확인 뒤 '자동 해제 시각'을 지났고 감시가 켜져 있으면 끄게 한다. 껐으면 True."""
+        now = self.now()
+        last, self._auto_off_checked = self._auto_off_checked, now
+        cfg = self.data.messenger
+        if last is None or cfg.auto_off is None or not cfg.enabled:
+            return False
+        at = now.replace(hour=cfg.auto_off // 60, minute=cfg.auto_off % 60, second=0, microsecond=0)
+        if not (last < at <= now):
+            return False
+        log.debug("메신저 감시 자동 해제 (%s)", at.strftime("%H:%M"))
+        cfg.enabled = False  # 앱이 저장해 줄 때까지도 바로 멈춘다
+        self.monitor = None
+        if self.on_messenger_set is not None:
+            self.on_messenger_set(False)
+        self.request_publish()
+        return True
 
     def _messenger_loop(self) -> None:
         while not self._stop.is_set():
             try:
+                self.check_auto_off()
                 self.messenger_step()
             except Exception as e:  # noqa: BLE001 - 화면 읽기 실패로 멈추지 않게
                 log.debug("메신저 상태 확인 실패: %s", e)
@@ -443,6 +453,7 @@ class Service:
                                                           "last_login_id": self._last_login_id,
                                                           "last_cover_id": self._last_cover_id,
                                                           "last_closeall_id": self._last_closeall_id,
+                                                          "last_messenger_id": self._last_messenger_id,
                                                           "emergency_at": self.emergency_at}),
                                               encoding="utf-8")
         except OSError as e:
@@ -450,7 +461,7 @@ class Service:
 
     def _remote_enabled(self) -> bool:
         s = self.data.settings
-        return s.github_ready and (s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall
+        return s.github_ready and (s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall or s.remote_messenger
                                    or (s.remote_screenshot and self.capture_image is not None))
 
     def _remote_loop(self) -> None:
@@ -525,6 +536,7 @@ class Service:
         self._handle_login(raw.get("login"))
         self._handle_cover(raw.get("cover"))
         self._handle_closeall(raw.get("closeall"))
+        self._handle_messenger(raw.get("messenger"))
         return self._handle_screenshot(raw, now_utc)
 
     def _handle_power(self, cmd) -> None:
@@ -580,7 +592,8 @@ class Service:
         if self.clock() * 1000 - float(cmd.get("at") or 0) > self.LOGIN_REQUEST_MAX_AGE_MS:
             return
         if self.on_login_request is not None:
-            self.on_login_request(rid)
+            items = cmd.get("items")
+            self.on_login_request(rid, items if isinstance(items, list) else None)
 
     def _handle_cover(self, cmd) -> None:
         """페이지의 '화면 가리기' 요청 (2분 넘게 지난 요청은 무시)."""
@@ -609,6 +622,20 @@ class Service:
             return
         if self.on_closeall_request is not None:
             self.on_closeall_request(rid)
+
+    def _handle_messenger(self, cmd) -> None:
+        """페이지의 메신저 감시 켜기/끄기 {"id", "at", "on"} (2분 넘게 지난 요청은 무시)."""
+        if not self.data.settings.remote_messenger or not isinstance(cmd, dict) or not cmd.get("id"):
+            return
+        rid = str(cmd["id"])
+        if rid == self._last_messenger_id:
+            return
+        self._last_messenger_id = rid
+        self._save_remote_state()
+        if self.clock() * 1000 - float(cmd.get("at") or 0) > self.LOGIN_REQUEST_MAX_AGE_MS:
+            return
+        if self.on_messenger_set is not None:
+            self.on_messenger_set(bool(cmd.get("on")))
 
     def set_closeall_state(self, request: str, count: int | None, error: str | None = None) -> None:
         self.closeall_state = {"request": request, "at": f"{self.now():%Y-%m-%d %H:%M:%S}",
@@ -671,6 +698,12 @@ class Service:
             "macro_done": self._macro_acked if self.data.settings.remote_macro else [],
             "remote_login": self.data.settings.remote_login,
             "login": self.login_state if self.data.settings.remote_login else None,
+            "login_targets": ([{"i": i, "name": t.name or f"{i + 1}번", "enabled": t.enabled}
+                               for i, t in enumerate(self.data.logins)] if self.data.settings.remote_login else []),
+            "remote_messenger": self.data.settings.remote_messenger,
+            "messenger": ({"on": self.data.messenger.enabled, "ready": self.data.messenger.ready,
+                           "request": self._last_messenger_id}
+                          if self.data.settings.remote_messenger else None),
             "remote_closeall": self.data.settings.remote_closeall,
             "closeall": self.closeall_state if self.data.settings.remote_closeall else None,
             "remote_cover": self.data.settings.remote_cover,
@@ -681,7 +714,7 @@ class Service:
         """PC 상태(켜짐·예약)를 apphelper-status 브랜치에 올린다. 바뀌었거나 60초가 지났을 때만."""
         from .core.remote import STATUS_BIN, STATUS_BRANCH, encrypt_json
         s = self.data.settings
-        if not (s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall):
+        if not (s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall or s.remote_messenger):
             return False
         publisher = self._publisher()
         if publisher is None:
@@ -698,7 +731,7 @@ class Service:
     def go_offline(self, timeout: float = 6) -> None:
         """앱 종료·PC 종료 직전에 '꺼짐'으로 알린다 (최선 노력, timeout 초 안에)."""
         s = self.data.settings
-        if not ((s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall) and s.github_ready):
+        if not ((s.remote_power or s.remote_macro or s.remote_login or s.remote_cover or s.remote_closeall or s.remote_messenger) and s.github_ready):
             return
         t = threading.Thread(target=lambda: self._try(lambda: self.send_status(force=True, online=False)),
                              daemon=True)

@@ -27,14 +27,6 @@ def login_lines(items: list[dict]) -> str:
                      + (f" ({it['msg']})" if it.get("msg") else "") for i, it in enumerate(items))
 
 
-def _window_grabber():
-    """메신저 창 직접 캡처 (Windows 에서만)."""
-    if sys.platform != "win32":
-        return None
-    from .wincapture import grab_messenger
-    return grab_messenger
-
-
 def configure_logging(store: Store, enabled: bool) -> None:
     """로컬 로그는 기본 OFF. 디버그 설정을 켰을 때만 data/debug.log 에 남긴다."""
     root = logging.getLogger()
@@ -73,10 +65,11 @@ def make_icon(paused: bool) -> QIcon:
 class _Bridge(QObject):
     """서비스(다른 스레드) → 화면 스레드로 일을 넘기는 신호."""
     macro_ops = Signal(object)
-    login_request = Signal(str)
+    login_request = Signal(str, object)
     cover_request = Signal(str)
     net_relogin = Signal()
     closeall_request = Signal(str)
+    messenger_set = Signal(bool)
 
 
 class TrayApp:
@@ -95,20 +88,21 @@ class TrayApp:
         self.service = Service(self.data, self.backend, self.page_html, shots_dir=self.shots_dir,
                                capture_image=lambda: capture_image(self.backend),
                                messenger_log_dir=self.messenger_log_dir,
-                               remote_state_path=self.store.data_dir / "remote_state.json",
-                               window_grabber=_window_grabber())
+                               remote_state_path=self.store.data_dir / "remote_state.json")
         self.editor: EditorWindow | None = None
         # 페이지의 매크로 조정 명령은 서비스 스레드에서 오므로 신호로 화면 스레드에 넘겨 적용한다
         self._bridge = _Bridge()
         self._bridge.macro_ops.connect(self.apply_macro_ops)
         self.service.on_macro_ops = self._bridge.macro_ops.emit
-        self._bridge.login_request.connect(self.start_remote_login)
+        self._bridge.login_request.connect(lambda rid, items: self.start_remote_login(rid, items=items))
         self.service.on_login_request = self._bridge.login_request.emit
         self._bridge.cover_request.connect(lambda rid: self.start_cover(remote_id=rid))
         self.service.on_cover_request = self._bridge.cover_request.emit
         self._bridge.net_relogin.connect(self.start_net_relogin)
         self._bridge.closeall_request.connect(self.close_all_windows)
         self.service.on_closeall_request = self._bridge.closeall_request.emit
+        self._bridge.messenger_set.connect(self.set_messenger_enabled)
+        self.service.on_messenger_set = self._bridge.messenger_set.emit
         self.service.on_net_relogin = self._bridge.net_relogin.emit
         import threading
         self._login_lock = threading.Lock()  # 자동 로그인은 한 번에 하나만 (편집 화면·페이지 동시에 눌러도)
@@ -327,7 +321,7 @@ class TrayApp:
         finally:
             self._login_lock.release()
 
-    def start_remote_login(self, run_id: str, by: str = "page") -> None:
+    def start_remote_login(self, run_id: str, by: str = "page", items: list | None = None) -> None:
         """결과 페이지의 '전체 자동 로그인'(체크된 항목) 또는 네트워크 끊김 감지(by="net": 그 옵션을 켠 항목).
 
         화면 스레드에서 불리고, 실제 로그인은 작업 스레드에서 한다.
@@ -336,14 +330,38 @@ class TrayApp:
         if self.editor:
             self.editor.flush()
         data = self.editor.data if self.editor else self.data
-        pick = (lambda t: t.net_relogin) if by == "net" else (lambda t: t.enabled)
-        targets = [type(t).from_dict(t.to_dict()) for t in data.logins if pick(t)]
+        if items:  # 페이지에서 고른 항목만 (번호와 이름이 맞는 것, 번호가 바뀌었으면 이름으로)
+            chosen = []
+            for it in items:
+                i, name = it.get("i"), it.get("name")
+                t = data.logins[i] if isinstance(i, int) and 0 <= i < len(data.logins) else None
+                if t is None or (name and (t.name or f"{i + 1}번") != name):
+                    t = next((x for x in data.logins if x.name == name), None)
+                if t is not None and t not in chosen:
+                    chosen.append(t)
+            targets = [type(t).from_dict(t.to_dict()) for t in chosen]
+        else:
+            pick = (lambda t: t.net_relogin) if by == "net" else (lambda t: t.enabled)
+            targets = [type(t).from_dict(t.to_dict()) for t in data.logins if pick(t)]
         if not targets:
             self.service.set_login_state({"id": run_id, "by": by, "done": True, "items": [],
                                           "error": "체크된 자동 로그인 항목이 없습니다"})
             return
         threading.Thread(target=lambda: self.run_logins(targets, run_id=run_id, by=by),
                          daemon=True, name="apphelper-login").start()
+
+    def set_messenger_enabled(self, on: bool) -> None:
+        """메신저 감시 켜기/끄기 (페이지 요청 또는 매일 자동 해제). 편집 화면이 열려 있으면 그쪽에도 반영."""
+        if self.editor:
+            self.editor.flush()
+            self.editor.data.messenger.enabled = on
+            self.editor.messenger_panel.load()
+            self.editor.changed(refresh=False)
+            self.editor.flush()
+        else:
+            data = self.data.clone()
+            data.messenger.enabled = on
+            self._on_editor_save(data)
 
     def close_all_windows(self, request_id: str) -> None:
         """결과 페이지의 '모든 창 종료': 화면에 떠 있는 프로그램 창에 모두 닫기(X)를 보낸다.

@@ -509,6 +509,9 @@ class SettingsDialog(QDialog):
         self.remote_closeall.setToolTip("켜면 페이지의 'PC 화면' 탭에서 화면에 떠 있는 프로그램 창을 모두 닫기(X)로 종료할 수 있습니다.\n"
                                         "Apphelper 자신과 바탕 화면·작업 표시줄은 건드리지 않습니다.")
         form.addRow("", self.remote_closeall)
+        self.remote_messenger = QCheckBox("결과 페이지에서 메신저 감시 켜기/끄기 허용")
+        self.remote_messenger.setChecked(settings.remote_messenger)
+        form.addRow("", self.remote_messenger)
 
         test = self.test_btn = QPushButton("결과 페이지 지금 갱신")
         test.clicked.connect(self._test)
@@ -558,6 +561,7 @@ class SettingsDialog(QDialog):
         s.remote_login = self.remote_login.isChecked()
         s.remote_cover = self.remote_cover.isChecked()
         s.remote_closeall = self.remote_closeall.isChecked()
+        s.remote_messenger = self.remote_messenger.isChecked()
         return s
 
     def _test(self) -> None:

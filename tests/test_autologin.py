@@ -176,7 +176,7 @@ def test_service_login_request(tmp_path):
     svc = Service(d, FakeScreen(), "", transport=gh, now=lambda: NOW_DT, clock=lambda: NOW,
                   remote_state_path=tmp_path / "rs.json")
     got = []
-    svc.on_login_request = got.append
+    svc.on_login_request = lambda rid, items: got.append(rid)
     svc.check_remote()
     svc.check_remote()
     assert got == ["L1"]                                  # 같은 요청은 한 번만

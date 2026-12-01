@@ -53,18 +53,14 @@ def test_is_locked_false_on_normal_desktop():
 
 
 def test_wincapture_smoke():
-    """창 찾기·직접 캡처가 오류 없이 도는지 (CI 화면에 창이 없으면 건너뜀)."""
+    """창 목록·창 정보가 오류 없이 도는지."""
     from apphelper import wincapture
     from apphelper.platform_win import WinBackend
     w, h = WinBackend().screen_size()
-    ref = wincapture.window_at(w // 2, h // 2) or wincapture.window_at(1, h - 1)
-    if ref is None:
-        pytest.skip("화면에 창이 없음")
-    got = wincapture.grab_messenger(ref)
-    if isinstance(got, str):
-        pytest.skip(got.encode("ascii", "replace").decode())
-    img, (x, y) = got
-    assert img.ndim == 3 and img.shape[2] == 3 and img.shape[0] > 0
+    wins = wincapture.list_windows()
+    assert all({"hwnd", "exe", "title", "x", "y"} <= set(x) for x in wins)
+    info = wincapture.window_info_at(w // 2, h // 2)
+    assert info is None or "exe" in info
 
 
 def test_autologin_windows_parts():
