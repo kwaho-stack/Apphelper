@@ -491,7 +491,7 @@ class Service:
 
     # ------------------------------------------------------------ 네트워크 끊김 → 자동 로그인
     NET_PROBE_SECONDS = 60       # 원격 기능을 안 쓸 때 연결 확인 주기
-    NET_RELOGIN_AFTER = 180      # 이만큼 계속 끊기면 자동 로그인 시도
+    NET_RELOGIN_AFTER = 180      # 항목에 시간이 없을 때 기본값 (항목별 '몇 분 넘게 끊기면'이 우선)
     NET_RELOGIN_COOLDOWN = 300   # 시도 간격
     NET_RELOGIN_MAX = 3          # 한 번 끊긴 동안 최대 시도 횟수 (연결되면 다시 0)
 
@@ -514,8 +514,10 @@ class Service:
             return
         if self._net_fail_since is None:
             self._net_fail_since = now
-        if (self._relogin_targets() and self.on_net_relogin is not None
-                and now - self._net_fail_since >= self.NET_RELOGIN_AFTER
+        targets = self._relogin_targets()
+        after = min((t.net_after * 60 for t in targets), default=self.NET_RELOGIN_AFTER)
+        if (targets and self.on_net_relogin is not None
+                and now - self._net_fail_since >= after
                 and now - self._relogin_last >= self.NET_RELOGIN_COOLDOWN
                 and self._relogin_tries < self.NET_RELOGIN_MAX):
             self._relogin_tries += 1

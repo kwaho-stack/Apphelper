@@ -161,3 +161,20 @@ def test_app_close_all_windows_keeps_itself(tray, monkeypatch):
     monkeypatch.setattr(tray.service, "set_closeall_state", lambda *a: results.append(a))
     tray.close_all_windows("X1")
     assert seen == [{os.getpid()}] and results == [("X1", 5)]
+
+
+def test_network_relogin_uses_item_minutes():
+    t = {"now": 1000.0}
+    svc = make(clock=lambda: t["now"])
+    fired = []
+    svc.on_net_relogin = lambda: fired.append(t["now"])
+    svc.data.logins[0].net_after = 10            # Genian: 10분 넘게 끊기면
+    svc.net_result(False)
+    t["now"] += 9 * 60
+    svc.net_result(False)
+    assert fired == []
+    t["now"] += 61
+    svc.net_result(False)
+    assert len(fired) == 1
+    from apphelper.core.autologin import LoginTarget
+    assert LoginTarget.from_dict({"net_after": 0}).net_after == 1 and LoginTarget().net_after == 3

@@ -39,6 +39,7 @@ class LoginTarget:
     ready_delay: float = 2.0     # 창이 뜬 뒤 로그인 화면이 준비될 때까지 기다리는 시간(초)
     layout: str = "none"         # 로그인 전 창 배치 (LAYOUTS)
     net_relogin: bool = False    # 네트워크가 끊기면(예: Genian 인증 풀림) 자동으로 이 항목 로그인
+    net_after: int = 3           # 몇 분 넘게 계속 끊기면 로그인할지 (분)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -52,6 +53,10 @@ class LoginTarget:
             t.kind = "program"
         if t.layout not in LAYOUTS:
             t.layout = "none"
+        try:
+            t.net_after = max(1, min(240, int(t.net_after)))
+        except (TypeError, ValueError):
+            t.net_after = 3
         return t
 
     @property
