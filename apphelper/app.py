@@ -70,6 +70,7 @@ class _Bridge(QObject):
     net_relogin = Signal()
     closeall_request = Signal(str)
     messenger_set = Signal(bool)
+    net_cover_release = Signal()
 
 
 class TrayApp:
@@ -103,6 +104,8 @@ class TrayApp:
         self.service.on_closeall_request = self._bridge.closeall_request.emit
         self._bridge.messenger_set.connect(self.set_messenger_enabled)
         self.service.on_messenger_set = self._bridge.messenger_set.emit
+        self._bridge.net_cover_release.connect(self.release_cover_for_network)
+        self.service.on_net_cover_release = self._bridge.net_cover_release.emit
         self.service.on_net_relogin = self._bridge.net_relogin.emit
         import threading
         self._login_lock = threading.Lock()  # 자동 로그인은 한 번에 하나만 (편집 화면·페이지 동시에 눌러도)
@@ -363,6 +366,16 @@ class TrayApp:
             data.messenger.enabled = on
             self._on_editor_save(data)
 
+    def release_cover_for_network(self) -> None:
+        """인터넷이 계속 끊김(예: 오전 6시 Genian 인증 풀림) → 검은 화면을 비밀번호 없이 푼다."""
+        if not self.cover.active:
+            return
+        from datetime import datetime
+        log.debug("인터넷 끊김으로 화면 가리기 해제")
+        self.cover.stop()
+        self._cover_note = f"인터넷 끊김으로 해제 ({datetime.now():%m/%d %H:%M})"
+        self._cover_tick()
+
     def close_all_windows(self, request_id: str) -> None:
         """결과 페이지의 '모든 창 종료': 화면에 떠 있는 프로그램 창에 모두 닫기(X)를 보낸다.
 
@@ -474,7 +487,8 @@ class TrayApp:
         from .cover import cursor
         cursor.restore()  # 가리기 프로세스가 강제 종료돼 커서를 못 되돌렸을 수도 있으니 앱도 한 번 더
         failed = code not in (EXIT_UNLOCKED, EXIT_STOPPED, EXIT_EMERGENCY)
-        self.service.set_cover_state(False, error=f"가리기가 끝남 (코드 {code})" if failed else None)
+        note, self._cover_note = getattr(self, "_cover_note", None), None
+        self.service.set_cover_state(False, error=f"가리기가 끝남 (코드 {code})" if failed else None, note=note)
         if code in (EXIT_UNLOCKED, EXIT_STOPPED):
             return  # 풀린 뒤에는 트레이에만 있는다 (편집 화면은 평소처럼 트레이에서 비밀번호로 연다)
         if code == EXIT_EMERGENCY:

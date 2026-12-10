@@ -178,3 +178,48 @@ def test_network_relogin_uses_item_minutes():
     assert len(fired) == 1
     from apphelper.core.autologin import LoginTarget
     assert LoginTarget.from_dict({"net_after": 0}).net_after == 1 and LoginTarget().net_after == 3
+
+
+def test_network_loss_releases_cover_once_before_relogin():
+    t = {"now": 1000.0}
+    svc = make(clock=lambda: t["now"])
+    order = []
+    svc.on_net_cover_release = lambda: order.append("release")
+    svc.on_net_relogin = lambda: order.append("login")
+    svc.net_result(False)
+    t["now"] += 200
+    svc.net_result(False)
+    assert order == ["login"]                     # 가리는 중이 아니면 풀 것이 없다
+    svc.net_result(True)
+    svc.set_cover_state(True)
+    assert svc._net_watch()
+    svc.net_result(False)
+    t["now"] += 179
+    svc.net_result(False)
+    assert order == ["login"]
+    t["now"] += 400
+    svc.net_result(False)
+    assert order == ["login", "release", "login"]  # 해제가 로그인보다 먼저
+    t["now"] += 400
+    svc.net_result(False)
+    assert order.count("release") == 1             # 한 번 끊긴 동안 한 번만
+    svc.data.settings.cover_release_net = False
+    svc.net_result(True)
+    svc.net_result(False)
+    t["now"] += 1000
+    svc.net_result(False)
+    assert order.count("release") == 1             # 설정을 끄면 안 푼다
+
+
+def test_app_releases_cover_with_note(tray):
+    from apphelper.cover import CoverController
+    tray.cover_password.set("abcd")
+    tray.cover = CoverController([sys.executable, "-c",
+                                  "import sys,time\nsys.stdin.readline()\nfor l in sys.stdin:\n  sys.exit(10)"])
+    tray.start_cover()
+    assert tray.cover.active
+    tray.release_cover_for_network()
+    assert not tray.cover.active
+    a, k = tray.cover_states[-1]
+    assert a == (False,) and "인터넷 끊김으로 해제" in k["note"]
+    tray.release_cover_for_network()               # 가리는 중이 아니면 아무것도 안 함

@@ -104,6 +104,9 @@ class Service:
         self._net_last_probe = -1e9
         self._relogin_tries = 0
         self._relogin_last = -1e9
+        # 인터넷이 계속 끊기면 화면 가리기 해제 (한 번 끊긴 동안 한 번만). 앱이 가리는 중일 때만 실제로 푼다
+        self.on_net_cover_release: Callable[[], None] | None = None
+        self._cover_released = False
         # 화면 가리기 입력 비상종료 시각 ("YYYY-MM-DD HH:MM:SS"). 다음 가리기를 시작할 때 지운다.
         self.emergency_at: str | None = state.get("emergency_at")
         self._status_version = -1
@@ -481,7 +484,7 @@ class Service:
                     self.send_status()
                 except Exception as e:  # noqa: BLE001
                     log.debug("PC 상태 갱신 실패: %s", e)
-            elif self._relogin_targets() and self.clock() - self._net_last_probe >= self.NET_PROBE_SECONDS:
+            elif self._net_watch() and self.clock() - self._net_last_probe >= self.NET_PROBE_SECONDS:
                 self._net_last_probe = self.clock()
                 ok = self._safe_probe()
             if ok is not None:
@@ -504,16 +507,29 @@ class Service:
     def _relogin_targets(self) -> list:
         return [t for t in self.data.logins if t.net_relogin]
 
+    def _net_watch(self) -> bool:
+        """인터넷 끊김을 지켜볼 일이 있는지 (자동 로그인 항목이나 가리기 해제 설정)."""
+        s = self.data.settings
+        return bool(self._relogin_targets() or (s.cover_release_net and self.cover_state.get("active")))
+
     def net_result(self, ok: bool) -> None:
         """연결 확인 결과. 계속 끊겨 있으면 '네트워크가 끊기면 자동 로그인' 항목을 실행하게 한다."""
         now = self.clock()
         if ok:
             if self._net_fail_since is not None:
                 log.debug("네트워크 다시 연결됨")
-            self._net_fail_since, self._relogin_tries = None, 0
+            self._net_fail_since, self._relogin_tries, self._cover_released = None, 0, False
             return
         if self._net_fail_since is None:
             self._net_fail_since = now
+        s = self.data.settings
+        # 먼저 화면 가리기를 푼다 (Genian 로그인 창이 보이게). 자동 로그인보다 앞에 둔다
+        if (s.cover_release_net and not self._cover_released and self.cover_state.get("active")
+                and self.on_net_cover_release is not None
+                and now - self._net_fail_since >= max(1, s.cover_release_after) * 60):
+            self._cover_released = True
+            log.debug("인터넷이 %d초째 끊김 → 화면 가리기 해제", now - self._net_fail_since)
+            self.on_net_cover_release()
         targets = self._relogin_targets()
         after = min((t.net_after * 60 for t in targets), default=self.NET_RELOGIN_AFTER)
         if (targets and self.on_net_relogin is not None
@@ -645,12 +661,13 @@ class Service:
         self._macro_rev += 1
         self._kick.set()
 
-    def set_cover_state(self, active: bool, error: str | None = None, request: str | None = None) -> None:
-        """화면 가리기 상태가 바뀌었다 (앱이 알림). 바로 페이지에 올린다."""
+    def set_cover_state(self, active: bool, error: str | None = None, request: str | None = None,
+                        note: str | None = None) -> None:
+        """화면 가리기 상태가 바뀌었다 (앱이 알림). 바로 페이지에 올린다. note: 풀린 이유 등."""
         was = self.cover_state
         since = was["since"] if (active and was["active"]) else (f"{self.now():%Y-%m-%d %H:%M:%S}" if active else None)
         self.cover_state = {"active": active, "since": since, "error": error,
-                            "request": request or was.get("request")}
+                            "request": request or was.get("request"), "note": note}
         self._macro_rev += 1
         self._kick.set()
 

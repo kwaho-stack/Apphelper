@@ -933,6 +933,7 @@
     var sub = [];
     if (cv && cv.active && cv.since) sub.push(cv.since + " 부터 가림");
     if (cv && cv.emergency_at) sub.push("⚠ 마지막 입력 비상종료 " + cv.emergency_at);
+    if (cv && !cv.active && cv.note) sub.push(cv.note);
     if (cv && !cv.active && cv.error && !pendingCover) sub.push("최근 오류: " + cv.error);
     $("cvSub").textContent = sub.join(" · ");
     $("cvBtn").disabled = !online || cv.active || !!pendingCover;

@@ -512,6 +512,19 @@ class SettingsDialog(QDialog):
         self.remote_messenger = QCheckBox("결과 페이지에서 메신저 감시 켜기/끄기 허용")
         self.remote_messenger.setChecked(settings.remote_messenger)
         form.addRow("", self.remote_messenger)
+        self.cover_release = QCheckBox("인터넷이 끊기면 화면 가리기 해제 (예: Genian 인증이 풀렸을 때)")
+        self.cover_release.setChecked(settings.cover_release_net)
+        self.cover_release.setToolTip("화면을 가린 동안 인터넷이 정한 시간 넘게 계속 끊기면 검은 화면을 풉니다.\n"
+                                      "Genian 자동 로그인보다 먼저 풀어서 로그인 창이 보이게 합니다.")
+        self.cover_release_after = QSpinBox()
+        self.cover_release_after.setRange(1, 240)
+        self.cover_release_after.setSuffix(" 분 넘게 끊기면")
+        self.cover_release_after.setValue(settings.cover_release_after)
+        crow = QHBoxLayout()
+        crow.addWidget(self.cover_release)
+        crow.addWidget(self.cover_release_after)
+        crow.addStretch()
+        form.addRow("", crow)
 
         test = self.test_btn = QPushButton("결과 페이지 지금 갱신")
         test.clicked.connect(self._test)
@@ -562,6 +575,8 @@ class SettingsDialog(QDialog):
         s.remote_cover = self.remote_cover.isChecked()
         s.remote_closeall = self.remote_closeall.isChecked()
         s.remote_messenger = self.remote_messenger.isChecked()
+        s.cover_release_net = self.cover_release.isChecked()
+        s.cover_release_after = self.cover_release_after.value()
         return s
 
     def _test(self) -> None:
