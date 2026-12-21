@@ -211,15 +211,40 @@ def test_network_loss_releases_cover_once_before_relogin():
     assert order.count("release") == 1             # 설정을 끄면 안 푼다
 
 
-def test_app_releases_cover_with_note(tray):
+def test_app_releases_cover_with_note(tray, monkeypatch):
+    import apphelper.app as appmod
+    import apphelper.cover.emergency as em
     from apphelper.cover import CoverController
+    calls = []
+    monkeypatch.setattr(em, "net_shutdown", lambda pids, exes, lock=False: calls.append((set(pids), list(exes), lock)) or 3)
+    kinds = []
+    monkeypatch.setattr(tray.service, "record_emergency", lambda when=None, kind="": kinds.append(kind))
+    tray.data.logins[0].exe = "GnAgent.exe"                  # Genian 창은 닫지 않는다
     tray.cover_password.set("abcd")
     tray.cover = CoverController([sys.executable, "-c",
                                   "import sys,time\nsys.stdin.readline()\nfor l in sys.stdin:\n  sys.exit(10)"])
     tray.start_cover()
     assert tray.cover.active
+    cover_pid = tray.cover.proc.pid
+    from apphelper.cover import cursor
+    monkeypatch.setattr(cursor, "restore", lambda: None)
+    monkeypatch.setattr(appmod.sys, "platform", "win32")  # 가리기를 띄운 뒤에 (Windows 처럼 동작)
     tray.release_cover_for_network()
     assert not tray.cover.active
+    (pids, exes, lock), = calls
+    import os
+    assert pids == {os.getpid(), cover_pid} and exes == ["GnAgent.exe"] and lock is False
+    assert kinds == ["인터넷 끊김 비상종료"]
     a, k = tray.cover_states[-1]
-    assert a == (False,) and "인터넷 끊김으로 해제" in k["note"]
+    assert a == (False,) and "인터넷 끊김으로 비상종료 후 해제" in k["note"]
     tray.release_cover_for_network()               # 가리는 중이 아니면 아무것도 안 함
+    assert len(calls) == 1
+
+
+def test_emergency_kind_saved_and_published(tmp_path):
+    svc = make(FakeGitHub(), tmp_path)
+    svc.request_publish = lambda: None
+    svc.record_emergency(kind="인터넷 끊김 비상종료")
+    assert svc.build_results() is not None
+    svc2 = make(FakeGitHub(), tmp_path)
+    assert svc2.emergency_kind == "인터넷 끊김 비상종료" and svc2.emergency_at

@@ -65,8 +65,12 @@ def _user32():
     return user32
 
 
-def close_windows(keep_pids: set[int]) -> int:
-    """보이는 프로그램 창에 모두 '닫기'를 보낸다. 보낸 창 수."""
+def close_windows(keep_pids: set[int], keep_exes=()) -> int:
+    """보이는 프로그램 창에 모두 '닫기'를 보낸다. 보낸 창 수. keep_exes: 닫지 않을 실행 파일 이름(예: Genian)."""
+    keep_exes = {e.lower() for e in keep_exes if e}
+    exe_of = None
+    if keep_exes:
+        from ..wincapture import _exe_name as exe_of
     user32 = _user32()
     try:
         dwmapi = ctypes.WinDLL("dwmapi")
@@ -89,7 +93,8 @@ def close_windows(keep_pids: set[int]) -> int:
                         bool(user32.GetWindow(hwnd, GW_OWNER)),
                         bool(user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW),
                         bool(cloaked.value), pid.value, keep_pids):
-            targets.append(hwnd)
+            if exe_of is None or exe_of(pid.value).lower() not in keep_exes:
+                targets.append(hwnd)
         return True
 
     user32.EnumWindows(enum_proc(visit), 0)
@@ -168,6 +173,27 @@ def wait_until(cond, timeout: float, interval: float = 0.05) -> bool:
         if time.monotonic() >= end:
             return False
         time.sleep(interval)
+
+
+def net_shutdown(keep_pids: set[int], keep_exes=(), lock: bool = False, close_wait: float = 1.5) -> int:
+    """인터넷 끊김 비상종료 (앱이 가리기를 풀기 전에 부른다): 창 모두 닫기 → 메신저 끄기 → (선택) PC 잠금.
+
+    잠금을 하면 Genian 자동 로그인이 입력할 수 없으므로 기본은 하지 않는다. 닫은 창 수.
+    """
+    n = 0
+    for step in ("close", "wait", "kill", "lock"):
+        try:
+            if step == "close":
+                n = close_windows(keep_pids, keep_exes)
+            elif step == "wait":
+                time.sleep(close_wait)
+            elif step == "kill":
+                kill_messenger()
+            elif lock:
+                lock_pc()
+        except Exception:  # noqa: BLE001 - 한 단계가 실패해도 다음은 한다
+            pass
+    return n
 
 
 def run(close_wait: float = 1.5, lock_wait: float = 3.0) -> None:

@@ -367,13 +367,30 @@ class TrayApp:
             self._on_editor_save(data)
 
     def release_cover_for_network(self) -> None:
-        """인터넷이 계속 끊김(예: 오전 6시 Genian 인증 풀림) → 검은 화면을 비밀번호 없이 푼다."""
+        """인터넷이 계속 끊김(예: 오전 6시 Genian 인증 풀림) → 입력 비상종료처럼 프로그램을 끄고 검은 화면을 푼다.
+
+        검은 화면이 덮인 채로 창 닫기·메신저 끄기를 해서 닫히는 모습이 보이지 않게 하고, 그 뒤에 푼다.
+        Genian(네트워크가 끊기면 자동 로그인 항목) 창은 닫지 않는다 — 바로 이어서 자동 로그인해야 하므로.
+        """
         if not self.cover.active:
             return
+        import os
         from datetime import datetime
-        log.debug("인터넷 끊김으로 화면 가리기 해제")
+        log.debug("인터넷 끊김 → 비상종료 후 화면 가리기 해제")
+        if sys.platform == "win32":
+            from .cover.emergency import net_shutdown
+            keep_pids = {os.getpid()}
+            if self.cover.proc is not None:
+                keep_pids.add(self.cover.proc.pid)
+            data = self.editor.data if self.editor else self.data
+            keep_exes = [t.exe for t in data.logins if t.net_relogin and t.exe]
+            try:
+                net_shutdown(keep_pids, keep_exes, lock=self.data.settings.cover_release_lock)
+            except Exception as e:  # noqa: BLE001 - 실패해도 가리기는 푼다
+                log.debug("인터넷 끊김 비상종료 실패: %s", e)
         self.cover.stop()
-        self._cover_note = f"인터넷 끊김으로 해제 ({datetime.now():%m/%d %H:%M})"
+        self.service.record_emergency(kind="인터넷 끊김 비상종료")
+        self._cover_note = f"인터넷 끊김으로 비상종료 후 해제 ({datetime.now():%m/%d %H:%M})"
         self._cover_tick()
 
     def close_all_windows(self, request_id: str) -> None:

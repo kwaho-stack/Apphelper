@@ -109,6 +109,7 @@ class Service:
         self._cover_released = False
         # 화면 가리기 입력 비상종료 시각 ("YYYY-MM-DD HH:MM:SS"). 다음 가리기를 시작할 때 지운다.
         self.emergency_at: str | None = state.get("emergency_at")
+        self.emergency_kind: str = state.get("emergency_kind") or "입력 비상종료"
         self._status_version = -1
         self._status_sent_at = 0.0
         self._last_publish = -1e9
@@ -275,6 +276,7 @@ class Service:
             results["repo"] = f"{settings.github_owner}/{settings.github_repo}"
             if self.emergency_at:
                 results["emergency"] = self.emergency_at
+                results["emergency_kind"] = self.emergency_kind
             messenger = self.messenger_web_data()
             if messenger is not None:
                 results["messenger"] = messenger
@@ -420,9 +422,10 @@ class Service:
         return data
 
     # ------------------------------------------------------------ 화면 가리기 비상종료
-    def record_emergency(self, when: datetime | None = None) -> None:
-        """검은 화면에서 비밀번호 없이 입력이 들어와 비상종료했음을 남기고 페이지에 바로 알린다."""
+    def record_emergency(self, when: datetime | None = None, kind: str = "입력 비상종료") -> None:
+        """비상종료(검은 화면 입력, 인터넷 끊김)를 남기고 페이지에 바로 알린다."""
         self.emergency_at = f"{when or self.now():%Y-%m-%d %H:%M:%S}"
+        self.emergency_kind = kind
         self._save_remote_state()
         self._last_publish = -1e9  # 최소 간격을 기다리지 않고 바로 올린다
         self.request_publish()
@@ -457,7 +460,8 @@ class Service:
                                                           "last_cover_id": self._last_cover_id,
                                                           "last_closeall_id": self._last_closeall_id,
                                                           "last_messenger_id": self._last_messenger_id,
-                                                          "emergency_at": self.emergency_at}),
+                                                          "emergency_at": self.emergency_at,
+                                                          "emergency_kind": self.emergency_kind}),
                                               encoding="utf-8")
         except OSError as e:
             log.debug("원격 상태 저장 실패: %s", e)
@@ -726,7 +730,8 @@ class Service:
             "remote_closeall": self.data.settings.remote_closeall,
             "closeall": self.closeall_state if self.data.settings.remote_closeall else None,
             "remote_cover": self.data.settings.remote_cover,
-            "cover": {**self.cover_state, "emergency_at": self.emergency_at} if self.data.settings.remote_cover else None,
+            "cover": ({**self.cover_state, "emergency_at": self.emergency_at, "emergency_kind": self.emergency_kind}
+                      if self.data.settings.remote_cover else None),
         }
 
     def send_status(self, force: bool = False, online: bool = True) -> bool:

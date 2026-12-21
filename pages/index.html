@@ -336,7 +336,7 @@
     e.className = "updated";
     if (!t) {
       e.textContent = loaded ? "마지막 갱신 시각 정보 없음" : "불러오는 중…";
-      if (data.emergency) e.insertBefore(el("span", "emergency", "⚠ 입력 비상종료 " + data.emergency), e.firstChild);
+      if (data.emergency) e.insertBefore(el("span", "emergency", "⚠ " + (data.emergency_kind || "입력 비상종료") + " " + data.emergency), e.firstChild);
       return;
     }
     var minutes = Math.max(0, Math.floor((Date.now() - t.getTime()) / 60000));
@@ -348,7 +348,7 @@
     }
     e.textContent = text;
     // 검은 화면에서 비밀번호 없이 입력이 들어와 비상종료했으면 그 시각을 맨 위에 표시
-    if (data.emergency) e.insertBefore(el("span", "emergency", "⚠ 입력 비상종료 " + data.emergency), e.firstChild);
+    if (data.emergency) e.insertBefore(el("span", "emergency", "⚠ " + (data.emergency_kind || "입력 비상종료") + " " + data.emergency), e.firstChild);
   }
 
   // ------------------------------------------------------------------ 메신저 상태
@@ -932,7 +932,7 @@
       : cv.active ? "화면 가리기 중" : "화면 가리기 안 함";
     var sub = [];
     if (cv && cv.active && cv.since) sub.push(cv.since + " 부터 가림");
-    if (cv && cv.emergency_at) sub.push("⚠ 마지막 입력 비상종료 " + cv.emergency_at);
+    if (cv && cv.emergency_at) sub.push("⚠ 마지막 " + (cv.emergency_kind || "입력 비상종료") + " " + cv.emergency_at);
     if (cv && !cv.active && cv.note) sub.push(cv.note);
     if (cv && !cv.active && cv.error && !pendingCover) sub.push("최근 오류: " + cv.error);
     $("cvSub").textContent = sub.join(" · ");
