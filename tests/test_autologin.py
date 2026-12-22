@@ -28,6 +28,21 @@ class FakeOps:
         self.log.append(("arrange", layout))
         return Win(w.hwnd, 960, 0)        # 오른쪽 절반으로 옮긴 뒤의 위치
 
+    dialog_after = None                   # 이 시간(초)이 지나면 안내 창이 뜬다
+    colors = {}
+
+    def find_dialog(self, t, title):
+        if self.dialog_after is not None and self.slept >= self.dialog_after:
+            return Win("dlg", 0, 0)
+        return None
+
+    def color(self, x, y):
+        return self.colors.get((x, y))
+
+    def shrink_width(self, w):
+        self.log.append("shrink")
+        return w
+
     def click(self, x, y):
         self.log.append(("click", x, y))
 
@@ -187,3 +202,61 @@ def test_service_login_request(tmp_path):
     gh.request = {"login": {"id": "L2", "at": (NOW - 600) * 1000}}
     svc.check_remote()
     assert got == ["L1"]                                  # 오래된 요청은 실행하지 않는다
+
+
+def test_post_login_steps_messenger():
+    from apphelper.core.autologin import PostClick
+    t = target(dlg_ok=True, dlg_wait=10, shrink=True, post_wait=3)
+    t.click1 = PostClick(True, 10, 20, (220, 40, 40), True)   # ON(빨강)일 때만 → OFF
+    t.click2 = PostClick(True, 30, 40, (200, 200, 200), True) # 접힘 색일 때만 → 펼치기
+    ops = FakeOps(start_open=True)
+    ops.dialog_after = 5.0
+    ops.colors = {(310, 420): (221, 41, 39), (330, 440): (90, 90, 90)}  # 1은 그대로 ON, 2는 이미 펼쳐짐
+    r = run_login(t, ops)
+    assert r.ok and "안내 창 확인" in r.message and "클릭2 건너뜀" in r.message
+    i = ops.log.index("enter")
+    post = ops.log[i + 1:]
+    assert post[:2] == ["focus", "enter"]                     # 안내 창 확인
+    assert ("click", 310, 420) in post and ("click", 330, 440) not in post
+    assert post[-2:] == [("arrange", "max"), "shrink"]
+    ops2 = FakeOps(start_open=True)                           # 안내 창이 안 뜨면 그냥 넘어간다
+    r2 = run_login(target(dlg_ok=True, dlg_wait=2), ops2)
+    assert "안내 창 없음" in r2.message
+    assert "로그인 후" not in run_login(target(), FakeOps(start_open=True)).message  # 설정 없으면 안 함
+
+
+def test_post_settings_roundtrip():
+    from apphelper.core.autologin import PostClick
+    t = target(dlg_ok=True, shrink=True)
+    t.click1 = PostClick(True, 5, 6, (1, 2, 3), False)
+    d = LoginTarget.from_dict(t.to_dict())
+    assert d.click1 == PostClick(True, 5, 6, (1, 2, 3), False) and d.click2 == PostClick() and d.has_post
+    assert not LoginTarget.from_dict({}).has_post
+    assert AppData.from_dict(AppData().to_dict()).logins[2].dlg_ok   # AT메신저 기본: 안내 창 확인·가로 최소
+
+
+def test_panel_pick_post_click_and_post_only_run(tmp_path, monkeypatch):
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    import apphelper.ui.panels as panels
+    from apphelper.backend import DummyBackend
+    from apphelper.ui.editor import EditorWindow
+    runs = []
+    ed = EditorWindow(AppData(), DummyBackend(), lambda d: None, lambda s: "", lambda: AppData(),
+                      on_login=lambda ts, progress=None, post_only=False: runs.append(post_only) or "✅")
+    lp = ed.login_panel
+    lp.list.setCurrentRow(2)
+    monkeypatch.setattr(panels, "pick_coordinate", lambda backend, hide: (130, 250))
+    monkeypatch.setattr(panels, "window_info_at", lambda x, y: {"exe": "AtMessenger.exe", "title": "AT", "x": 100, "y": 200})
+    lp._pick_post(1)
+    c = ed.data.logins[2].click1
+    assert c.enabled and (c.x, c.y) == (30, 50) and c.rgb == (0, 0, 0) and "30, 50" in lp.clicks[0][1].text()
+    lp.clicks[0][2].setChecked(False)
+    assert not ed.data.logins[2].click1.check
+    lp.post_only_btn.click()
+    end = time.monotonic() + 5
+    while not runs and time.monotonic() < end:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.02)
+    assert runs == [True]
+    ed.close()

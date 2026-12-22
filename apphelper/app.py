@@ -281,7 +281,8 @@ class TrayApp:
         from .autologin_win import WinLoginOps
         return WinLoginOps(self.backend)
 
-    def run_logins(self, targets: list, progress=None, run_id: str | None = None, by: str = "app") -> str:
+    def run_logins(self, targets: list, progress=None, run_id: str | None = None, by: str = "app",
+                   post_only: bool = False) -> str:
         """자동 로그인 (작업 스레드에서 불림). 위에서부터 하나씩: 로그인 중 → 완료/실패.
 
         진행 상황은 progress(줄 목록) 로 편집 화면에, service.set_login_state 로 결과 페이지에 알린다.
@@ -312,8 +313,13 @@ class TrayApp:
                         ok, msg = False, "자동 로그인은 Windows 에서만 됩니다"
                     else:
                         try:
-                            r = run_login(t, ops)
-                            ok, msg = r.ok, r.message
+                            if post_only:  # '로그인 후 동작만 실행' (시험)
+                                from .core.autologin import run_post
+                                done = run_post(t, ops)
+                                ok, msg = True, "로그인 후: " + (", ".join(done) if done else "할 일 없음")
+                            else:
+                                r = run_login(t, ops)
+                                ok, msg = r.ok, r.message
                         except Exception as e:  # noqa: BLE001 - 한 항목이 실패해도 다음 항목은 한다
                             ok, msg = False, f"오류 {e}"
                     item["state"], item["msg"] = ("완료" if ok else "실패"), msg

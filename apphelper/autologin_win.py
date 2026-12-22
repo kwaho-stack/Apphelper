@@ -138,6 +138,65 @@ class WinLoginOps:
         time.sleep(0.3)
         return self._current(w)
 
+    # 로그인 후 동작
+    def find_dialog(self, t: LoginTarget, title: str) -> Win | None:
+        """같은 프로그램의, 제목에 title 이 들어간 창(대화상자 포함)."""
+        for w in wincapture.list_windows(include_owned=True):
+            if (not t.exe or w["exe"].lower() == t.exe.lower()) and title and title in w["title"]:
+                return Win(w["hwnd"], w["x"], w["y"], w["iconic"])
+        return None
+
+    def color(self, x: int, y: int):
+        from .core.crash import average_color
+        try:
+            return tuple(int(round(v)) for v in average_color(self.backend, x, y, 3))
+        except (ValueError, OSError):
+            return None
+
+    def shrink_width(self, w: Win) -> Win:
+        """창을 화면 왼쪽 끝에 붙여 세로는 꽉 채우고, 가로는 그 프로그램이 허락하는 최소 길이로 줄인다.
+
+        최대화 상태에서는 크기를 바꿀 수 없어 먼저 '이전 크기로'를 한 뒤, 너비 1 로 맞추면 Windows 가 그 창의
+        최소 너비로 맞춰 준다. 프로그램이 그래도 안 줄어들면 오른쪽 가장자리를 마우스로 왼쪽 끝까지 끈다.
+        """
+        u = self.user32
+        u.IsZoomed.argtypes = [wintypes.HWND]
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, wintypes.UINT]
+        u.MonitorFromWindow.restype = wintypes.HANDLE
+        u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        u.GetMonitorInfoW(u.MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST), ctypes.byref(mi))
+        work = mi.rcWork
+        if u.IsZoomed(w.hwnd):
+            u.ShowWindow(w.hwnd, SW_RESTORE)
+            time.sleep(0.3)
+        before = wintypes.RECT()
+        u.GetWindowRect(w.hwnd, ctypes.byref(before))
+        u.SetWindowPos(w.hwnd, None, work.left, work.top, 1, work.bottom - work.top, SWP_NOZORDER | SWP_NOACTIVATE)
+        time.sleep(0.3)
+        after = wintypes.RECT()
+        u.GetWindowRect(w.hwnd, ctypes.byref(after))
+        if after.right - after.left >= before.right - before.left - 5 and after.right - after.left > 200:
+            self._drag_right_edge(after, work.left)  # 프로그램이 SetWindowPos 너비를 무시함 → 손으로 끄는 것처럼
+        return self._current(w)
+
+    def _drag_right_edge(self, rect, to_x: int) -> None:
+        u = self.user32
+        y = (rect.top + rect.bottom) // 2
+        x = rect.right - 4  # 오른쪽 가장자리 (크기 조절 손잡이)
+        u.SetCursorPos(x, y)
+        time.sleep(0.1)
+        u.mouse_event(0x0002, 0, 0, 0, 0)  # 왼쪽 버튼 누름
+        for step in range(1, 21):
+            u.SetCursorPos(int(x - (x - to_x) * step / 20), y)
+            time.sleep(0.02)
+        u.mouse_event(0x0004, 0, 0, 0, 0)  # 뗌
+        time.sleep(0.3)
+
     # 입력
     def click(self, x: int, y: int) -> None:
         self.backend.click(x, y)

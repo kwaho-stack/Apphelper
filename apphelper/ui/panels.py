@@ -847,14 +847,76 @@ class LoginPanel(QWidget):
         f.addRow("창이 뜬 뒤 준비 대기", self.ready)
         f.addRow("", run_one)
 
+        # 로그인 후 동작 (예: AT메신저 — 비밀번호 변경 안내 확인, 내 상태 ON→OFF, 동료 펼치기, 최대화 후 가로 최소)
+        self.post_box = QGroupBox("로그인 후 동작 (예: AT메신저)")
+        pf = QFormLayout(self.post_box)
+        self.post_wait = QDoubleSpinBox()
+        self.post_wait.setRange(0, 120)
+        self.post_wait.setSingleStep(1)
+        self.post_wait.setSuffix(" 초")
+        self.post_wait.setToolTip("로그인 Enter 뒤 메인 창이 뜰 때까지 기다리는 시간")
+        self.dlg_ok = QCheckBox("안내 창이 뜨면 확인 누르기 — 창 제목에 들어간 글자:")
+        self.dlg_title = QLineEdit()
+        self.dlg_title.setPlaceholderText("예: 비밀번호")
+        self.dlg_wait = _spin(1, 120, " 초까지 기다림")
+        drow = QHBoxLayout()
+        drow.addWidget(self.dlg_ok)
+        drow.addWidget(self.dlg_title, 1)
+        drow.addWidget(self.dlg_wait)
+        self.clicks = []
+        click_rows = []
+        for i, hint in ((1, "예: 내 이름 왼쪽 ON 버튼 → OFF"), (2, "예: '동료' 펼치기")):
+            on = QCheckBox(f"클릭 {i}")
+            on.setToolTip(hint)
+            pos = QLabel()
+            pick = QPushButton("좌표 따기")
+            pick.setToolTip(f"{hint}. 지금 상태(예: ON, 접힘)일 때 그 자리를 클릭해 따면 그때의 색을 기억합니다.")
+            pick.clicked.connect(lambda _=False, n=i: self._pick_post(n))
+            check = QCheckBox("딸 때와 같은 색일 때만")
+            check.setToolTip("이미 OFF 이거나 이미 펼쳐져 있으면(색이 다르면) 클릭하지 않습니다 — 다시 누르면 되돌아가는 버튼용")
+            row = QHBoxLayout()
+            for w in (on, pos):
+                row.addWidget(w)
+            row.addStretch()
+            row.addWidget(check)
+            row.addWidget(pick)
+            on.toggled.connect(self._apply)
+            check.toggled.connect(self._apply)
+            click_rows.append((hint, row))
+            self.clicks.append((on, pos, check))
+        self.shrink = QCheckBox("창 최대화 후 가로 길이를 오른쪽에서 왼쪽으로 최소까지 줄이기")
+        post_only = self.post_only_btn = QPushButton("로그인 후 동작만 실행 (시험)")
+        post_only.clicked.connect(lambda: self._run([self.current] if self.current else [], post_only=True))
+        pf.addRow("1. 로그인 후 기다리기", self.post_wait)
+        pf.addRow("2. 안내 창", drow)
+        for n, (hint, row) in enumerate(click_rows, start=3):
+            pf.addRow(f"{n}. {hint}", row)
+        pf.addRow("5. 창 크기", self.shrink)
+        pf.addRow("", post_only)
+        for w in (self.dlg_ok, self.shrink):
+            w.toggled.connect(self._apply)
+        self.dlg_title.editingFinished.connect(self._apply)
+        self.dlg_wait.valueChanged.connect(self._apply)
+        self.post_wait.valueChanged.connect(self._apply)
+
         self.result = QPlainTextEdit()
         self.result.setReadOnly(True)
         self.result.setMaximumHeight(110)
         self.result.setPlaceholderText("실행 결과")
 
+        from PySide6.QtWidgets import QScrollArea
+        right_w = QWidget()
+        rl = QVBoxLayout(right_w)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.form_box)
+        rl.addWidget(self.post_box)
+        rl.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(right_w)
         body = QHBoxLayout()
         body.addLayout(left, 2)
-        body.addWidget(self.form_box, 5)
+        body.addWidget(scroll, 5)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addLayout(body, 1)
@@ -929,6 +991,17 @@ class LoginPanel(QWidget):
         self.wait.setValue(t.launch_wait)
         self.ready.setValue(t.ready_delay)
         self.found.setText("")
+        self.post_wait.setValue(t.post_wait)
+        self.dlg_ok.setChecked(t.dlg_ok)
+        self.dlg_title.setText(t.dlg_title)
+        self.dlg_wait.setValue(t.dlg_wait)
+        self.shrink.setChecked(t.shrink)
+        for (on, pos, check), c in zip(self.clicks, (t.click1, t.click2)):
+            on.setChecked(c.enabled)
+            check.setChecked(c.check)
+            pos.setText(f"창 기준 ({c.x}, {c.y})" + (f" · 색 {tuple(c.rgb)}" if c.rgb else "")
+                        if (c.x or c.y) else "좌표 없음")
+        self.post_box.setEnabled(True)
         self._loading = False
 
     def _changed(self):
@@ -951,6 +1024,13 @@ class LoginPanel(QWidget):
         t.layout = self.layout_box.currentData() or "none"
         t.launch_wait = self.wait.value()
         t.ready_delay = float(self.ready.value())
+        t.post_wait = float(self.post_wait.value())
+        t.dlg_ok = self.dlg_ok.isChecked()
+        t.dlg_title = self.dlg_title.text().strip() or "비밀번호"
+        t.dlg_wait = self.dlg_wait.value()
+        t.shrink = self.shrink.isChecked()
+        for (on, _pos, check), c in zip(self.clicks, (t.click1, t.click2)):
+            c.enabled, c.check = on.isChecked(), check.isChecked()
         item = self.list.currentItem()
         if item is not None:
             self._loading = True
@@ -1021,6 +1101,30 @@ class LoginPanel(QWidget):
         self.found.setText(f"찾은 창: {info['exe']} · 제목 \"{info['title']}\"")
         self._apply()
 
+    def _pick_post(self, n: int):
+        """로그인 후 클릭할 자리: 메인 창 기준 좌표와 그 자리의 지금 색."""
+        t = self.current
+        pt = self._pick()
+        if t is None or not pt:
+            return
+        info = window_info_at(*pt)
+        if info is None:
+            QMessageBox.warning(self, "좌표 따기", "그 자리에서 창을 찾지 못했습니다 (Windows 에서만 됩니다).")
+            return
+        if t.exe and info["exe"].lower() != t.exe.lower():
+            if QMessageBox.question(self, "좌표 따기",
+                                    f"지정한 프로그램({t.exe})이 아니라 {info['exe']} 창입니다. 이 창 기준으로 저장할까요?") \
+                    != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            rgb = tuple(int(round(v)) for v in average_color(self.editor.backend, pt[0], pt[1], 3))
+        except ValueError:
+            rgb = None
+        c = t.click1 if n == 1 else t.click2
+        c.enabled, c.x, c.y, c.rgb = True, pt[0] - info["x"], pt[1] - info["y"], rgb
+        self._select(self.list.currentRow())
+        self._changed()
+
     def _pick_field(self, which: str):
         t = self.current
         pt = self._pick()
@@ -1064,7 +1168,7 @@ class LoginPanel(QWidget):
         self._changed()
 
     # 실행
-    def _run(self, targets: list):
+    def _run(self, targets: list, post_only: bool = False):
         if self._busy or not targets:
             if not targets:
                 self.result.setPlainText("실행할 항목이 없습니다 (체크된 항목이 없음).")
@@ -1074,12 +1178,16 @@ class LoginPanel(QWidget):
         self._busy = True
         self.run_all_btn.setEnabled(False)
         self.run_one_btn.setEnabled(False)
+        self.post_only_btn.setEnabled(False)
         self.result.setPlainText("실행 중… " + ", ".join(t.name for t in targets))
         import queue
         from .dialogs import run_in_background
         snapshot = [type(t).from_dict(t.to_dict()) for t in targets]  # 실행 중 편집해도 섞이지 않게
         self._progress = queue.SimpleQueue()
-        run_in_background(lambda: self.on_login(snapshot, self._progress.put), self._done)
+        if post_only:
+            run_in_background(lambda: self.on_login(snapshot, self._progress.put, post_only=True), self._done)
+        else:
+            run_in_background(lambda: self.on_login(snapshot, self._progress.put), self._done)
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll_progress)
         self._poll_timer.start(150)
@@ -1102,5 +1210,6 @@ class LoginPanel(QWidget):
         self._busy = False
         self.run_all_btn.setEnabled(True)
         self.run_one_btn.setEnabled(True)
+        self.post_only_btn.setEnabled(True)
         self.result.setPlainText(text)
         self.editor.raise_()

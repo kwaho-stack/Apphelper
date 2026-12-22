@@ -72,8 +72,8 @@ def _info(hwnd) -> tuple[str, str, wintypes.RECT]:
     return _exe_name(pid.value), cls.value, rect
 
 
-def list_windows() -> list[dict]:
-    """보이는 맨 바깥 창 목록: hwnd, exe, cls, title, x, y, w, h, iconic."""
+def list_windows(include_owned: bool = False) -> list[dict]:
+    """보이는 맨 바깥 창 목록: hwnd, exe, cls, title, x, y, w, h, iconic. include_owned 면 대화상자(안내 창)도."""
     a = api()
     a.user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     a.user32.GetWindow.restype = wintypes.HWND
@@ -82,7 +82,7 @@ def list_windows() -> list[dict]:
     enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def visit(hwnd, _):
-        if a.user32.IsWindowVisible(hwnd) and not a.user32.GetWindow(hwnd, 4):  # GW_OWNER: 대화상자 제외
+        if a.user32.IsWindowVisible(hwnd) and (include_owned or not a.user32.GetWindow(hwnd, 4)):  # GW_OWNER
             exe, cls, rect = _info(hwnd)
             title = ctypes.create_unicode_buffer(512)
             a.user32.GetWindowTextW(hwnd, title, 512)
